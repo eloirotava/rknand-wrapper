@@ -1,0 +1,29 @@
+Kernel atual: open/release do block_device_operations recebem o gendisk
+(6.5) e release perdeu o modo; e o disco nao pode perder a fila antes do
+del_gendisk (no 6.x isso derruba o kernel no rmmod). Fora isso, o codigo
+da Rockchip fica como esta; o resto da adaptacao esta em compat/compat.h.
+--- a/rk_nand_blk.c
++++ b/rk_nand_blk.c
+@@ -382,12 +382,12 @@
+ 	return 0;
+ }
+
+-static int rknand_open(struct block_device *bdev, fmode_t mode)
++static int rknand_open(struct gendisk *disk, blk_mode_t mode)
+ {
+ 	return 0;
+ }
+
+-static void rknand_release(struct gendisk *disk, fmode_t mode)
++static void rknand_release(struct gendisk *disk)
+ {
+ };
+
+@@ -503,7 +503,6 @@
+
+ 	gd = dev->blkcore_priv;
+ 	list_del(&dev->list);
+-	gd->queue = NULL;
+ 	del_gendisk(gd);
+ 	put_disk(gd);
+ 	kfree(dev);

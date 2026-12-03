@@ -1,0 +1,102 @@
+Descarregar (rmmod): o driver da Rockchip era embutido e nunca saia.
+- rknand_dev_exit segue a sequencia do desligamento (para a thread de GC e
+  fecha a FTL antes de desmontar o bloco); na ordem original o de_init
+  ficava esperando um DMA que nao terminava.
+- solta /proc/rknand, o buffer temporario e o tag set.
+- rk_nand_base: free_irq com o mesmo dev_id do request_irq (era NULL e nao
+  soltava), e no exit apaga o timer de 20 ms, solta a IRQ e os dois misc
+  devices, que ficariam apontando para o modulo ja descarregado.
+--- a/rk_nand_blk.c	2026-11-30 07:44:00.222187102 -0300
++++ b/rk_nand_blk.c	2026-11-30 07:44:08.222187099 -0300
+@@ -600,9 +600,11 @@
+ 
+ 	if (!rk_nand_dev_initialised)
+ 		return;
+-	nand_ops->quit = 1;
+-	wake_up(&nand_ops->thread_wq);
+-	wait_for_completion(&nand_ops->thread_exit);
++	if (!nand_ops->nand_th_quited) {	/* o shutdown ja pode ter parado */
++		nand_ops->quit = 1;
++		wake_up(&nand_ops->thread_wq);
++		wait_for_completion(&nand_ops->thread_exit);
++	}
+ 	list_for_each_safe(this, next, &nand_ops->devs) {
+ 		struct nand_blk_dev *dev
+ 			= list_entry(this, struct nand_blk_dev, list);
+@@ -653,13 +655,19 @@
+ {
+ 	if (!rk_nand_dev_initialised)
+ 		return -1;
+-	rk_nand_dev_initialised = 0;
+-	if (rknand_device_trylock()) {
+-		rk_ftl_cache_write_back();
+-		rknand_device_unlock();
+-	}
++	/*
++	 * Mesma sequencia do desligamento (rknand_dev_shutdown, que funciona):
++	 * para a thread de GC e fecha a FTL antes de desmontar o bloco. Na
++	 * ordem original o de_init travava esperando o DMA.
++	 */
++	rknand_dev_shutdown();
+ 	nand_blk_unregister(&mytr);
+-	rk_ftl_de_init();
++	rk_nand_dev_initialised = 0;
++	remove_proc_entry("rknand", NULL);
++	kfree(mytr.tag_set);
++	mytr.tag_set = NULL;
++	kfree(mtd_read_temp_buffer);
++	mtd_read_temp_buffer = NULL;
+ 	pr_info("nand_blk_dev_exit:OK\n");
+ 	return 0;
+ }
+--- a/rk_nand_base.c	2026-11-30 07:44:00.222187102 -0300
++++ b/rk_nand_base.c	2026-11-30 07:44:22.558663395 -0300
+@@ -251,16 +251,23 @@
+ 		nandc1_ready_completed_flag = 0;
+ }
+ 
++static int rknandw_irq_pedida[2];
++
+ static int rk_nandc_irq_config(int id, int mode, void *pfun)
+ {
+ 	int ret = 0;
+ 	int irq = g_nandc_info[id].irq;
+ 
+-	if (mode)
++	if (mode) {
+ 		ret = request_irq(irq, pfun, 0, "nandc"
+ 			, g_nandc_info[id].reg_base);
+-	else
+-		free_irq(irq,  NULL);
++		if (!ret)
++			rknandw_irq_pedida[id] = 1;
++	} else if (rknandw_irq_pedida[id]) {
++		/* dev_id tem de ser o mesmo do request_irq (era NULL) */
++		free_irq(irq, g_nandc_info[id].reg_base);
++		rknandw_irq_pedida[id] = 0;
++	}
+ 	return ret;
+ }
+ 
+@@ -435,7 +442,21 @@
+ 
+ static void __exit rknand_driver_exit(void)
+ {
++	int i;
++
+ 	rknand_dev_exit();
++	/*
++	 * O driver da Rockchip era embutido e nunca descarregava: solta o que
++	 * ficaria apontando para codigo do modulo depois do rmmod.
++	 */
++	timer_delete_sync(&rk_nand_iqr_timeout);
++	rk_timer_add = 0;
++	for (i = 0; i < 2; i++)
++		rk_nandc_irq_config(i, 0, NULL);
++	if (rknand_sys_storage_dev.this_device)
++		misc_deregister(&rknand_sys_storage_dev);
++	if (rknand_vender_storage_dev.this_device)
++		misc_deregister(&rknand_vender_storage_dev);
+ 	platform_driver_unregister(&rknand_driver);
+ }
+ 

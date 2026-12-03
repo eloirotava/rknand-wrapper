@@ -1,0 +1,8 @@
+build/
+out/
+teste/
+*.log
+*.o
+*.ko
+*.dtb
+*.dtbo
